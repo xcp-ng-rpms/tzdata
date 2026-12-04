@@ -3,7 +3,7 @@ Name: tzdata
 Version: 2026f
 %define tzdata_version 2026f
 %define tzcode_version 2026f
-Release: 1%{?dist}
+Release: 1.1%{?dist}
 License: LicenseRef-Fedora-Public-Domain AND (GPL-2.0-only WITH ClassPath-exception-2.0)
 URL: https://www.iana.org/time-zones
 Source0: ftp://ftp.iana.org/tz/releases/tzdata%{tzdata_version}.tar.gz
@@ -104,7 +104,8 @@ install -p -m 644 tzdb.dat $RPM_BUILD_ROOT%{_datadir}/javazi-1.8/
 
 %check
 echo ============TESTING===============
-/usr/bin/env LANG=C make -k VALIDATE=':' check && true
+# XCP-ng: gcc 4.8 defaults to gnu90; tzcode >= 2026 needs C99 (restrict).
+/usr/bin/env LANG=C make -k VALIDATE=':' CC='cc -std=gnu99' check && true
 
 # Create a custom JAVA_HOME, where we can replace tzdb.dat with the
 # one just built, for testing.
@@ -134,6 +135,10 @@ echo ============END TESTING===========
 %{_datadir}/javazi-1.8
 
 %changelog
+* Fri Dec 04 2026 Laudin Molina Troconis <laudin.molina@vates.tech> - 2026f-1.1 - WIP
+- Build the tzcode self-tests in %check with -std=gnu99 (gcc 4.8 defaults to
+  gnu90, which tzcode 2026f no longer supports)
+
 * Wed Oct 28 2026 Patsy Griffin <patsy@redhat.com> - 2026f-1
 - Update to tzdata-2026f (RHEL-293346)
   - Cuba will not fall back on 2026-11-01.  Cuba will stay on -04
