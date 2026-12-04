@@ -7,6 +7,6 @@ diff -Nrup a/Makefile b/Makefile
  #CFLAGS= -O 1
 +CFLAGS= -DHAVE_SNPRINTF=1
  
- 
+
  # The name of a POSIX-like library archiver, its flags, C compiler,
 Binary files a/tzdata2023d-rearguard.tar.gz and b/tzdata2023d-rearguard.tar.gz differ
