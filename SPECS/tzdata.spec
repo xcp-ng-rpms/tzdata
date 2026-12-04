@@ -105,7 +105,9 @@ install -p -m 644 tzdb.dat $RPM_BUILD_ROOT%{_datadir}/javazi-1.8/
 %check
 echo ============TESTING===============
 # XCP-ng: gcc 4.8 defaults to gnu90; tzcode >= 2026 needs C99 (restrict).
-/usr/bin/env LANG=C make -k VALIDATE=':' CC='cc -std=gnu99' check && true
+# XCP-ng: the data files are rearguard (see %prep). Check them as rearguard,
+# and skip mainguard.ck, which can pass only on main-format files.
+/usr/bin/env LANG=C make -k VALIDATE=':' CC='cc -std=gnu99' %{?rhel:DATAFORM=rearguard -o mainguard.ck} check && true
 
 # Create a custom JAVA_HOME, where we can replace tzdb.dat with the
 # one just built, for testing.
@@ -135,9 +137,10 @@ echo ============END TESTING===========
 %{_datadir}/javazi-1.8
 
 %changelog
-* Fri Dec 04 2026 Laudin Molina Troconis <laudin.molina@vates.tech> - 2026f-1.1 - WIP
+* Fri Dec 04 2026 Laudin Molina Troconis <laudin.molina@vates.tech> - 2026f-1.1
 - Build the tzcode self-tests in %check with -std=gnu99 (gcc 4.8 defaults to
   gnu90, which tzcode 2026f no longer supports)
+- Run the tzcode self-tests in %check on the rearguard data
 
 * Wed Oct 28 2026 Patsy Griffin <patsy@redhat.com> - 2026f-1
 - Update to tzdata-2026f (RHEL-293346)
