@@ -1,25 +1,24 @@
 Summary: Timezone data
 Name: tzdata
-Version: 2024a
-%define tzdata_version 2024a
-%define tzcode_version 2024a
+Version: 2026f
+%define tzdata_version 2026f
+%define tzcode_version 2026f
 Release: 1%{?dist}
-License: Public Domain
-Group: System Environment/Base
+License: LicenseRef-Fedora-Public-Domain AND (GPL-2.0-only WITH ClassPath-exception-2.0)
 URL: https://www.iana.org/time-zones
 Source0: ftp://ftp.iana.org/tz/releases/tzdata%{tzdata_version}.tar.gz
 Source1: ftp://ftp.iana.org/tz/releases/tzcode%{tzcode_version}.tar.gz
 
-Patch002: 0002-Fix-have-snprintf.patch
-Patch003: 0003-continue-to-ship-posixrules.patch
+Patch002: 0002-Fix-have-snprintf-error.patch
 
-BuildRoot: %{_tmppath}/%{name}-%{version}-%{release}-root-%(%{__id_u} -n)
-BuildRequires: gawk, glibc, perl
-BuildRequires: glibc-common >= 2.5.90-7
+BuildRequires: make
+BuildRequires: gcc
+BuildRequires: gawk, glibc, perl-interpreter
 BuildRequires: java-devel
-
+BuildRequires: glibc-common >= 2.5.90-7
 Conflicts: glibc-common <= 2.3.2-63
 BuildArchitectures: noarch
+ExcludeArch: i686
 
 %description
 This package contains data files with rules for various timezones around
@@ -27,16 +26,10 @@ the world.
 
 %package java
 Summary: Timezone data for Java
-Group: System Environment/Base
-Source3: javazic.tar.gz
-Source4: http://omajid.fedorapeople.org/javazic-1.8-37392f2f5d59.tar.xz
-
-Patch100: javazic-fixup.patch
-Patch101: rebase-01.patch
-Patch102: rebase-02.patch
-Patch103: 7090844.patch
-Patch104: 7133138.patch
-Patch105: 8051641.patch
+Source3: javazic-1.8-37392f2f5d59.tar.xz
+Source4: ZoneTest.java
+Patch100: JDK-8051641.patch
+Patch101: javazic-harden-links.patch
 
 %description java
 This package contains timezone information for use by Java runtimes.
@@ -44,58 +37,39 @@ This package contains timezone information for use by Java runtimes.
 %prep
 %setup -q -c -a 1
 
-%patch002 -p1
-%patch003 -p1
+%patch -p1 -P 2
 
-# Currently tzdata is providing the "rearguard" data set for maximum
-# compatibility with existing Red Hat Enterprise Linux installs. Future releases of
-# Red Hat Enterprise Linux will be transitioning to the default or "vanguard" tzdata
-# data set.
-#
-# The "rearguard" and "vanguard" data sets are defined by the upstream tzdata project
-# and represent approximately the same data, with "vanguard" optimized for newer time
-# zone data tooling, and "rearguard" optimized for compatibility with existing tooling.
-# For example "vanguard" implements support for negative DST offsets, while "rearguard"
-# supports the traditional format.
-
-# Create the reargard data files.
-make VERSION=%{version} tzdata%{version}-rearguard.tar.gz
+# tzdata-2018g introduced 25:00 transition times.  This breaks OpenJDK.
+# Use rearguard for java
+mkdir rearguard
+make VERSION=%{version} tzdata%{version}-rearguard.tar.gz.t
+mv tzdata%{version}-rearguard.tar.gz rearguard
+pushd rearguard
 tar zxf tzdata%{version}-rearguard.tar.gz
-
-# Run make to re-create the tzdata.zi file for rearguard format
-rm tzdata.zi
-make VERSION=%{version} DATAFORM=rearguard tzdata.zi
-
-mkdir javazic
-tar zxf %{SOURCE3} -C javazic
-pushd javazic
-%patch100
-%patch101
-%patch102
-%patch103
-%patch104
-
-# Hack alert! sun.tools may be defined and installed in the
-# VM. In order to guarantee that we are using IcedTea/OpenJDK
-# for creating the zoneinfo files, rebase all the packages
-# from "sun." to "rht.". Unfortunately, gcj does not support
-# any of the -Xclasspath options, so we must go this route
-# to ensure the greatest compatibility.
-mv sun rht
-find . -type f -name '*.java' -print0 \
-    | xargs -0 -- sed -i -e 's:sun\.tools\.:rht.tools.:g' \
-                         -e 's:sun\.util\.:rht.util.:g'
 popd
 
-tar xf %{SOURCE4}
-%patch105
+%if 0%{?rhel}
+# Use rearguard for rhel (overwrite default vangaurd data)
+tar zxf rearguard/tzdata%{version}-rearguard.tar.gz
+%endif
+
+tar xf %{SOURCE3}
+%patch -P 100
+%patch -P 101 -p1
 
 echo "%{name}%{tzdata_version}" >> VERSION
 
 %build
+# Run make to create the tzdata.zi file
+rm tzdata.zi
+%if 0%{?rhel}
+make VERSION=%{version} DATAFORM=rearguard tzdata.zi
+%else
+make tzdata.zi
+%endif
 
 FILES="africa antarctica asia australasia europe northamerica southamerica
-       pacificnew etcetera backward"
+       etcetera backward factory"
 
 mkdir zoneinfo/{,posix,right}
 zic -y ./yearistype -d zoneinfo -L /dev/null -p America/New_York $FILES
@@ -104,83 +78,193 @@ zic -y ./yearistype -d zoneinfo/right -L leapseconds $FILES
 
 # grep -v tz-art.htm tz-link.htm > tz-link.html
 
-# Java 6/7 tzdata
-pushd javazic
-javac -source 1.5 -target 1.5 -classpath . `find . -name \*.java`
-popd
-
-java -classpath javazic/ rht.tools.javazic.Main -V %{version} \
-  -d javazi \
-  $FILES javazic/tzdata_jdk/gmt javazic/tzdata_jdk/jdk11_backward
+# tzdata-2018g introduced 25:00 which breaks java - use the rearguard files for java
+JAVA_FILES="rearguard/africa rearguard/antarctica rearguard/asia \
+      rearguard/australasia rearguard/europe rearguard/northamerica \
+      rearguard/southamerica rearguard/etcetera \
+      rearguard/backward"
 
 # Java 8 tzdata
 pushd javazic-1.8
-javac -source 1.7 -target 1.7 -classpath . `find . -name \*.java`
+javac -source 1.8 -target 1.8 -classpath . `find . -name \*.java`
 popd
 
 java -classpath javazic-1.8 build.tools.tzdb.TzdbZoneRulesCompiler \
     -srcdir . -dstfile tzdb.dat \
     -verbose \
-    $FILES javazic-1.8/tzdata_jdk/gmt javazic-1.8/tzdata_jdk/jdk11_backward
+    $JAVA_FILES javazic-1.8/tzdata_jdk/gmt javazic-1.8/tzdata_jdk/jdk11_backward
 
 %install
 rm -fr $RPM_BUILD_ROOT
 install -d $RPM_BUILD_ROOT%{_datadir}
 cp -prd zoneinfo $RPM_BUILD_ROOT%{_datadir}
-install -p -m 644 zone.tab zone1970.tab iso3166.tab leapseconds tzdata.zi $RPM_BUILD_ROOT%{_datadir}/zoneinfo
-cp -prd javazi $RPM_BUILD_ROOT%{_datadir}/javazi
-
+install -p -m 644 zone.tab zone1970.tab iso3166.tab leap-seconds.list leapseconds tzdata.zi $RPM_BUILD_ROOT%{_datadir}/zoneinfo
 mkdir -p $RPM_BUILD_ROOT%{_datadir}/javazi-1.8
 install -p -m 644 tzdb.dat $RPM_BUILD_ROOT%{_datadir}/javazi-1.8/
 
-%clean
-rm -rf $RPM_BUILD_ROOT
+%check
+echo ============TESTING===============
+/usr/bin/env LANG=C make -k VALIDATE=':' check && true
+
+# Create a custom JAVA_HOME, where we can replace tzdb.dat with the
+# one just built, for testing.
+system_java_home=$(dirname $(readlink -f $(which java)))/..
+mkdir -p java_home
+cp -Lr $system_java_home/* java_home/.
+for tzdb in $(find java_home -name tzdb.dat) ; do
+    rm $tzdb
+    cp $RPM_BUILD_ROOT%{_datadir}/javazi-1.8/tzdb.dat $tzdb
+done
+# Compile the smoke test and run it.
+cp %{SOURCE4} .
+javac ZoneTest.java
+java_home/bin/java ZoneTest
+echo ============END TESTING===========
 
 %files
-%defattr(-,root,root)
 %{_datadir}/zoneinfo
+%license LICENSE
 %doc README
+%doc NEWS
 %doc theory.html
 %doc tz-link.html
 %doc tz-art.html
 
 %files java
-%defattr(-,root,root)
-%{_datadir}/javazi
 %{_datadir}/javazi-1.8
 
 %changelog
-* Thu Feb 01 2024 Patsy Griffin <patsy@redhat.com> - 2024a-1
+* Wed Oct 28 2026 Patsy Griffin <patsy@redhat.com> - 2026f-1
+- Update to tzdata-2026f (RHEL-293346)
+  - Cuba will not fall back on 2026-11-01.  Cuba will stay on -04
+    through 2027-11-07.
+  - There will be no more leap seconds.  The leap seconds tables will
+    no longer expire.
+  - Improve 1965/1966 data for Brazil.
+
+* Wed Sep 30 2026 Patsy Griffin <patsy@redhat.com> - 2026e-1
+- Update to tzdata-2026e (262042)
+  - Manitoba moves to permanent -05 on 2026-10-31.
+
+* Thu Sep 24 2026 Patsy Griffin <patsy@redhat.com> - 2026d-1
+- Update to tzdata-2026d (RHEL-262042)
+  - Canada's Northwest Territories moved to permanent -06
+    on 2026-08-21.
+  - Obsolescent settings like TZ="EST5EDT" now conform better
+    to POSIX.
+
+* Wed Jul 15 2026 RHEL Packaging Agent <redhat-ymir-agent@redhat.com> - 2026c-1
+- Update to tzdata-2026c (RHEL-194097)
+  - Alberta moved to permanent -06 on 2026-06-18.
+  - Morocco moves to permanent +00 on 2026-09-20.
+
+* Mon Apr 27 2026 Patsy Griffin <patsy@redhat.com> - 2026b-1
+- Update to tzdata-2026b (RHEL-170780)
+  - British Columbia’s 2026-03-08 spring forward is expected
+    to be its last transition as it moves to permanent -07.
+
+* Fri Mar 06 2026 Patsy Griffin <patsy@redhat.com> - 2026a-1
+- Update to tzdata-2026a (RHEL-154023)
+  - Correct the transition times for Moldova.
+  - The POSIXRULES option is now obsolete.
+
+* Wed Dec 10 2025 Patsy Griffin <patsy@redhat.com> - 2025c-1
+- Update to tzdata-2025c (RHEL-135156)
+  - Update leap seconds file expiration date
+
+* Fri Jul 25 2025 Patsy Griffin <patsy@redhat.com> - 2025b-2
+- Included NEWS file with docs. (RHEL-105042)
+
+* Mon Mar 24 2025 Patsy Griffin <patsy@redhat.com> - 2025b-1
+- Update to tzdata-2025b (RHEL-84740)
+  - Chile's Aysén Region moves from -04/-03
+    to -03 year-round, diverging from America/Santiago and
+    creating a new zone America/Coyhaique.
+
+* Tue Jan 21 2025 Patsy Griffin <patsy@redhat.com> - 2025a-1
+  Update to tzdata-2025a (RHEL-74296)
+  - Paraguay is now permanently at -03. This impacts timestamps
+    starting on 2025-03-22.
+  - Includes improvements to pre-1991 data for the Philippines.
+  - Etc/Unknown is now reserved.
+
+* Tue Jan 07 2025 Patsy Griffin <patsy@redhat.com> - 2024b-1
+- Update to tzdata-2024b
+  - Improve historical data for Mexico, Mongolia, and Portugal.
+  - System V names are now obsolescent.
+  - The main data form now uses %z.
+  - The code now conforms to RFC 8536 for early timestamps.
+  - Support POSIX.1-2024, which removes asctime_r and ctime_r.
+  - Assume POSIX.2-1992 or later for shell scripts.
+  - SUPPORT_C89 now defaults to 1.
+  - Include two upstream patches for month names as in April vs Apr.
+- Harden against links to removed zones
+
+* Tue Oct 29 2024 Troy Dawson <tdawson@redhat.com> - 2024a-5
+- Bump release for October 2024 mass rebuild:
+  Resolves: RHEL-64018
+
+* Mon Jun 24 2024 Troy Dawson <tdawson@redhat.com> - 2024a-4
+- Bump release for June 2024 mass rebuild
+
+* Thu Apr 18 2024 Patsy Griffin <patsy@redhat.com> - 2024a-3
+- Add java patch to fix incorrect calculations for
+  Africa/Casablanca starting in 2027. (RHEL-32178)
+- Remove hardcoded versioned path to javac.
+
+* Tue Feb 06 2024 Patsy Griffin <patsy@redhat.com> - 2024a-2
+- Correct the bz# for the tzdata-2024 commit.
+
+* Mon Feb 05 2024 Patsy Griffin <patsy@redhat.com> - 2024a-1
 - Rebase to tzdata-2024a
   - Kazakhstan will transition from UTC+6 to UTC+5 on 2024-03-01.
   - Palestine will spring forward a week later than previously
     predicted.
 
-* Mon Jan 01 2024 Patsy Griffin <patsy@redhat.com> - 2023d-1
+* Sat Jan 27 2024 Fedora Release Engineering <releng@fedoraproject.org> - 2023d-3
+- Rebuilt for https://fedoraproject.org/wiki/Fedora_40_Mass_Rebuild
+
+* Thu Jan 18 2024 Patsy Griffin <patsy@redhat.com> - 2023d-2
+- Migrate License field to SPDX identifiers for
+  https://fedoraproject.org/wiki/Changes/SPDX_Licenses_Phase_2
+
+* Wed Jan 03 2024 Patsy Griffin <patsy@redhat.com> - 2023d-1
 - Rebase to tzdata-2023d
   - Include time zone changes for Ittoqqortoormiit, Greenland
     and Vostok, Antarctica.
   - Update the expiration date for the leap-seconds.list file.
     No new leap seconds were added.
 
-* Tue Aug 22 2023 Patsy Griffin <patsy@redhat.com> - 2023c-2
-- Bump release to test recent process changes. (RHEL-1328)
+* Wed Dec 13 2023 Patsy Griffin <patsy@redhat.com> - 2023c-5
+- Remove Java 6/7 support for Fedora 40 and RHEL 10 forward.
 
-* Tue Mar 28 2023 Patsy Griffin <patsy@redhat.com> - 2023c-1
+* Tue  Oct  3 2023 David Cantrell <dcantrell@redhat.com> - 2023c-4
+- Use the new syntax for the %%patch macro in the spec file
+
+* Mon Jul 24 2023 Yaakov Selkowitz <yselkowi@redhat.com> - 2023c-3
+- Disable Java 6/7 data in RHEL 10 builds
+
+* Sat Jul 22 2023 Fedora Release Engineering <releng@fedoraproject.org> - 2023c-2
+- Rebuilt for https://fedoraproject.org/wiki/Fedora_39_Mass_Rebuild
+
+* Wed Mar 29 2023 Patsy Griffin <patsy@redhat.com> - 2023c-1
 - Rebase to tzdata-2023c
-  - Lebanon reversed the change added in tzdata-2023b.
+  - Reinstate Lebanon DST change effective March 25.
 
 * Fri Mar 24 2023 Patsy Griffin <patsy@redhat.com> - 2023b-1
 - Rebase to tzdata-2023b
   - Lebanon will transition to DST on April 20/21, not March 25/26.
 
-* Wed Mar 22 2023 Patsy Griffin <patsy@redhat.com> - 2023a-1
+* Thu Mar 23 2023 Patsy Griffin <patsy@redhat.com> - 2023a-1
 - Rebase to tzdata-2023a
-  - Egypt reintroduced DST, from April through October.
-  - Morocco springs forward April 23, not April 30.
-  - Palestine delayed the start of DST this year.
+ - Egypt reintroduced DST, from April through October.
+ - Morocco springs forward April 23, not April 30.
+ - Palestine delayed the start of DST this year.
 
-* Tue Nov 29 2022 Patsy Griffin <patsy@redhat.com> - 2022g-1
+* Sat Jan 21 2023 Fedora Release Engineering <releng@fedoraproject.org> - 2022g-2
+- Rebuilt for https://fedoraproject.org/wiki/Fedora_38_Mass_Rebuild
+
+* Fri Dec 02 2022 Patsy Griffin <patsy@redhat.com> - 2022g-1
 - Rebase to tzdata-2022g
   - The northern edge of the Mexican state of Chihuahua will
     change time zone to agree with nearby US locations on
@@ -194,60 +278,70 @@ rm -rf $RPM_BUILD_ROOT
   - Chihuahua moved to -06 year round starting on 2022-10-30.
   - Fiji no longer observes DST.
 
-* Wed Oct 12 2022 Patsy Griffin <patsy@redhat.com> - 2022e-1
+* Fri Oct 14 2022 Patsy Griffin <patsy@redhat.com> - 2022e-1
 - Rebase to tzdata-2022e
   - Jordan and Syria cancelled the DST transition planned
     for 2022-10-28, remaining at +03 permanently.
 
-* Mon Sep 26 2022 Patsy Griffin <patsy@redhat.com> - 2022d-1
+* Sun Sep 25 2022 Patsy Griffin <patsy@redhat.com> - 2022d-1
 - Rebase to tzdata-2022d
-  - Palestine's DST transition will be on October 29, 2022,
+  - Palestine DST transition will be on October 29, 2022, 
     not October 28, 2022.
   - Europe/Uzhgorod and Europe/Zaporozhye are moved to 'backzone'.
 
-* Tue Aug 16 2022 Patsy Griffin <patsy@redhat.com> - 2022c-1
+* Mon Aug 22 2022 Patsy Griffin <patsy@redhat.com> - 2022c-1
 - Rebase to tzdata-2022c - supersedes tzdata-2022b
   - Add a work-around for an awk bug in FreeBSD, macOS, etc.
   - Improve tzselect with respect to intercontinental Zones.
 
-* Wed Aug 10 2022 Patsy Griffin <patsy@redhat.com> - 2022b-1
+* Sun Aug 14 2022 Patsy Griffin <patsy@redhat.com> - 2022b-1
 - Rebase to tzdata-2022b
   - Chile transitions to DST on 2022-09-11, not 2022-09-04
   - 'make install' now defaults LOCALTIME to Factory rather than GMT
   - More zones that are the same since 1970 have been moved to backzone.
   - Include patch for awk workaround.
 
-* Wed Mar 16 2022 Patsy Griffin <patsy@redhat.com> - 2022a-1
-- Rebase to tzdata-2022a
-  - Palestine springs forward on 2022-03-27, not -03-26.
-  - zdump -v now outputs better failure information
-  - fixes for code that reads corrupted TZif data
+* Sat Jul 23 2022 Fedora Release Engineering <releng@fedoraproject.org> - 2022a-4
+- Rebuilt for https://fedoraproject.org/wiki/Fedora_37_Mass_Rebuild
 
-* Fri Oct 22 2021 Patsy Griffin <patsy@redhat.com> - 2021e-1
+* Fri Jul 15 2022 Patsy Griffin <patsy@redhat.com> - 2022a-3
+- Java OpenJDK packages are no longer available on i686.
+  Exclude i686 builds. (bz #2104108)
+
+* Tue Jun 07 2022 Patsy Griffin <patsy@redhat.com> - 2022a-2
+- Include leap-second.list in tzdata install. (#2091390)
+
+* Wed Mar 23 2022 Patsy Griffin <patsy@redhat.com> - 2022a-1
+- Rebase to tzdata-2022a
+  - Palestine springs forward on 2022-03-27, not 2022-03-26.
+  - zdump -v now outputs better failure information.
+  - bug fixes for code that reads corrupted TZif data.
+
+* Tue Feb 08 2022 Patsy Griffin <patsy@redhat.com> - 2021e-4
+- Clean-up changelog.
+
+* Sat Feb 05 2022 Jiri Vanek <jvanek@redhat.com> - 2021e-3
+- Rebuilt for https://fedoraproject.org/wiki/Changes/Java17
+
+* Sat Jan 22 2022 Fedora Release Engineering <releng@fedoraproject.org> - 2021e-2
+- Rebuilt for https://fedoraproject.org/wiki/Fedora_36_Mass_Rebuild
+
+* Tue Oct 26 2021 Patsy Griffin <patsy@redhat.com> - 2021e-1
 - Rebase to tzdata-2021e - supersedes tzdata-2021d
   - Pacific/Fiji suspended DST for the 2021/2022 season.
   - 'zic -r' now marks unspecified timestamps with "-00".
   - Palestine will fall back 2021-10-29 at 01:00, rather
     than the predicted 2021-10-30.
 
-* Mon Oct 18 2021 Patsy Griffin <patsy@redhat.com> - 2021d-1
-- Rebase to tzdata-2021d
-  - Pacific/Fiji suspended DST for the 2021/2022 season.
-  - 'zic -r' now marks unspecified timestamps with "-00".
-
-* Mon Oct 04 2021 Patsy Griffin <patsy@redhat.com> - 2021c-1
+* Thu Oct 07 2021 Patsy Griffin <patsy@redhat.com> - 2021c-1
 - Rebase to tzdata-2021c
-  - Revert most of 2021b changes to 'backward'.
-  - Fix 'zic -b fat' bug in pre-1970 32-bit data.
-  - Fix two Link line typos.
-  - Distribute SECURITY file.
-
-* Wed Sep 29 2021 Patsy Griffin <patsy@redhat.com> - 2021b-2
-- Bump the release and rebuild.
+  - Revert most 2021b changes to the 'backward' file.
+  - Fix 'zic -b fat' bug in pre-1970 32-bit data reported in tzdata-2021b.
+  - Fix two Link line typos from tzdata-2021b.
+  - Distribute the new SECURITY file.
 
 * Sat Sep 25 2021 Patsy Griffin <patsy@redhat.com> - 2021b-1
 - Rebase to tzdata-2021b
-  - Innclude patch for Mayen
   - Jordan now starts DST on February's last Thursday.
   - Samoa no longer observes DST.
   - Merge more location-based Zones whose timestamps agree since 1970.
@@ -262,11 +356,14 @@ rm -rf $RPM_BUILD_ROOT
   - zdump -v now outputs more-useful boundary cases.
   - tzfile.5 better matches a draft successor to RFC 8536.
 
-* Sun Jan 24 2021 Patsy Griffin <patsy@redhat.com> - 2021a-1
+* Fri Jul 23 2021 Fedora Release Engineering <releng@fedoraproject.org> - 2021a-2
+- Rebuilt for https://fedoraproject.org/wiki/Fedora_35_Mass_Rebuild
+
+* Mon Jan 25 2021 Patsy Griffin <patsy@redhat.com> - 2021a-1
 - Rebase to tzdata-2021a
   - South Sudan will change from +03 to +02 on 2021-02-01.
 
-* Tue Dec 29 2020 Patsy Griffin <patsy@redhat.com> - 2020f-1
+* Wed Dec 30 2020 Patsy Griffin <patsy@redhat.com> - 2020f-1
 - Rebase to tzdata-2020f including changes for tzdata-2020e
   - tzdata-2020f fixes a bug in tzdata-2020e that caused an
     invalid zi file in rearguard format
@@ -275,28 +372,22 @@ rm -rf $RPM_BUILD_ROOT
     timestamps since 1970 and was therefore created by mistake,
     now moved to the "backward" file.
 
-* Wed Oct 21 2020 Patsy Griffin <patsy@redhat.com> - 2020d-2
-- Update release and rebuild.
+* Wed Dec 16 2020 Patsy Griffin <patsy@redhat.com> - 2020d-3
+- Add 0003-continue-to-ship-posixrules.patch to initialize
+  POSIXRULES variable.
 
-* Wed Oct 21 2020 Patsy Griffin <patsy@redhat.com> - 2020d-1
-- Rebase to tzdata-2020d
- - Palestine will end summer time on 2020-10-24 rather than the
-   predicted 2020-10-31.
+* Wed Dec 16 2020 Patsy Griffin <patsy@redhat.com> - 2020d-2
+- Add conditional support for rhel and eln.
 
-* Mon Oct 19 2020 Patsy Griffin <patsy@redhat.com> - 2020c-1
-- Rebase to tzdata-2020c
+* Fri Oct 23 2020 Patsy Griffin <patsy@redhat.com> - 2020d-1
+- Rebase to tzdata-2020d including changes from tzdata-2020c
+  - Palestine will end summer time on 2020-10-24 rather than the
+    predicted 2020-10-31.
   - Fiji starts DST later than usual, on 2020-12-20.
   - Rearguard now provides an empty file pacificnew to support
     downstream software that expects it.
 
-* Tue Oct 13 2020 Patsy Griffin <patsy@redhat.com> - 2020b-3
-- Include the upstream patch to support pacificnew for java tzupdater.
-- Set POSIXRULES macro to continue installing posixrules file.
-
-* Fri Oct 09 2020 Patsy Griffin <patsy@redhat.com> - 2020b-2
-- Need to rebuild, bump the release.
-
-* Wed Oct 07 2020 Patsy Griffin <patsy@redhat.com> - 2020b-1
+* Wed Oct 14 2020 Patsy Griffin <patsy@redhat.com> - 2020b-1
 - Rebase to tzdata-2020b
   - Yukon timezones represented by America/Whitehorse and
     America/Dawson will change time zone rules from -08/-07 to
@@ -306,7 +397,17 @@ rm -rf $RPM_BUILD_ROOT
   - Remove obsolete files pacificnew, systemv, and yearistype.sh
     from the distribution.
 
-* Fri Apr 24 2020 Patsy Griffin <patsy@redhat.com> - 2020a-1
+* Wed Jul 29 2020 Fedora Release Engineering <releng@fedoraproject.org> - 2020a-4
+- Rebuilt for https://fedoraproject.org/wiki/Fedora_33_Mass_Rebuild
+
+* Sat Jul 11 2020 Jiri Vanek <jvanek@redhat.com> - 2020a-3
+- Rebuilt for JDK-11, see https://fedoraproject.org/wiki/Changes/Java11
+
+* Fri Jun 12 2020 Jiri Vanek <jvanek@redhat.com> - 2020a-2
+- bumped  source/target to 1.6 for tzdata for jdk6/7
+- bumped  source/target to 1.8 for tzdata for jdk8
+
+* Thu Apr 30 2020 Patsy Griffin <patsy@redhat.com> - 2020a-1
 - Rebase to tzdata-2020a
   - Morocco will spring forward on 2020-05-31 rather than
     previously predicted 2020-05-24.
@@ -314,79 +415,73 @@ rm -rf $RPM_BUILD_ROOT
     effective 2020-03-08.
   - America/Godthab was renamed to America/Nuuk.
 
-* Wed Sep 11 2019 Patsy Griffin <patsy@redhat.com> - 2019c-1
+* Fri Jan 31 2020 Fedora Release Engineering <releng@fedoraproject.org> - 2019c-3
+- Rebuilt for https://fedoraproject.org/wiki/Fedora_32_Mass_Rebuild
+
+* Fri Jan 17 2020 Patsy Griffin <patsy@redhat.com> - 2019c-2
+- Don't build the factory zone for tzdata-java.
+  Patch provided by Severin Gehwolf <sgehwolf@redhat.com> (#1789468)
+
+* Mon Sep 23 2019 Patsy Griffin <patsy@redhat.com> - 2019c-1
 - Rebase to tzdata-2019c
   - Fiji will observe DST from 2019-11-10 to 2020-01-12.
   - Norfolk Island will begin observing Australian-style DST on 2019-10-06.
+- Add Factory back in to be more consistent with upstream.
 
-* Mon Jul 01 2019 Patsy Griffin <patsy@redhat.com> - 2019b-1
+* Sat Jul 27 2019 Fedora Release Engineering <releng@fedoraproject.org> - 2019b-2
+- Rebuilt for https://fedoraproject.org/wiki/Fedora_31_Mass_Rebuild
+
+* Tue Jul 09 2019 Patsy Griffin <patsy@redhat.com> - 2019b-1
 - Rebase to tzdata-2019b
   - Brazil will no longer observe DST going forward.
   - The 2019 spring transition for Palestine occurred 03-29, not 03-30.
 
-* Tue Mar 26 2019 Patsy Griffin Franklin <patsy@redhat.com> - 2019a-1
+* Fri Mar 29 2019 Patsy Griffin Franklin <patsy@redhat.com> - 2019a-1
 - Rebase to tzdata-2019a
   - Palestine will start DST on 2019-03-30, rather than 2019-03-23 as
     previously predicted.
   - Metlakatla rejoined Alaska time on 2019-01-20, ending its observances
     of Pacific standard time.
 
-* Wed Jan 02 2019 Patsy Griffin Franklin <pfrankli@redhat.com> - 2018i-1
-- Rebase to tzdata-2018i (includes changes from tzdata-2018h)
-  - São Tomé and Príncipe changed from UTC+01 to UTC+00 on 2019-01-01.
-  - Qyzylorda, Kazakhstan changed from UTC+06 to UTC+05 on 2018-12-21.
-  - Created a new zone Asia/Qostanay since Qostanay, Kazakhstan didn't 
-    transition with the Qyzylorda change.
-  - Metlakatla, Alaska will observe PST for this winter only.
-  - Predict that Morocco will continue to adjust clocks around Ramadan.
-  - Also include predictions for Iran from 2038 through 2090.
+* Sun Feb 03 2019 Fedora Release Engineering <releng@fedoraproject.org> - 2018i-2
+- Rebuilt for https://fedoraproject.org/wiki/Fedora_30_Mass_Rebuild
 
-* Mon Oct 29 2018 Patsy Griffin Franklin <pfrankli@redhat.com> - 2018g-1
+* Mon Nov 12 2018 Patsy Griffin Franklin <pfrankli@redhat.com> - 2018g-1
 - Rebase to tzdata-2018g
-  - Morocco will remain at UTC+1 rather than switching back to UTC+0 as
-    planned.  This change is effective Octobober 28, 2018.
+  Includes changes for tzdata-2018f.
+  - Volgograd will change from UTC+03 to UTC+04 on 2018-10-28 at 02:00.
+  - Fiji will end DST on 2019-01-13 instead of the 2019-01-20 as
+    previously predicted.
+  - Most of Chile will end DST on the first Saturday in April at 24:00
+    and restart DST on the first Saturday in September at 24:00.
+  - Morocco will change from UTC+00/+01 to permanent +01 effective 2018-10-27.
 
-* Thu Oct 18 2018 Patsy Griffin Franklin <pfrankli@redhat.com> - 2018f-1
-- Europe/Volgograd will change from UTC+3 to UTC+4 on October 28,2018.
-- Add patch to remove use of 25:00.
-- Drop previous change to DST in Brazil.  The government rescinded the
-  change.
+* Sat Jul 14 2018 Fedora Release Engineering <releng@fedoraproject.org> - 2018e-2
+- Rebuilt for https://fedoraproject.org/wiki/Fedora_29_Mass_Rebuild
 
-* Thu Oct 11 2018 Patsy Griffin Franklin <pfrankli@redhat.com> - 2018e-4
-- Brazil moved the start of DST from the first Sunday in November
-  to the third Sunday in November.
-
-* Sun May 06 2018 Patsy Franklin <pfrankli@redhat.com> - 2018e-3
-- Update the tzdata2018e.tar.gz file. Make the tzdata.zi file during prep.
-
-* Fri May 04 2018 Patsy Franklin <pfrankli@redhat.com> - 2018e-2
+* Wed May 16 2018 Patsy Franklin <pfrankli@redhat.com> - 2018e-1
 - Rebase to tzdata-2018e
   - North Korea changed from UTC+8:30 to UTC+9 on May 5, 2018.
   - In this update, the upstream project now defaults to using
     the "vanguard" data implementation which includes negative DST offsets.
-    However, we are continuing to provide the "rearguard" format
-    for data which does not use negative DST offsets to provide
-    better compatibility with existing tools.  We intend to transition
-    to the "vanguard" data implementation in the future.
 
-* Thu Mar 22 2018 Patsy Franklin <pfrankli@redhat.com> - 2018d-1
-- Rebase to tzdata-2018d
-  - DST for Asia/Gaza and Asia/Hebron has changed from March 31 to March 24.
+* Wed Mar 28 2018 Patsy Franklin <pfrankli@redhat.com> - 2018d-1
+- Rebase to tzdata-2018d:
+  - DST for Asia/Gaza and Asia/Hebron has changed
+    from March 31 to March 24.
   - Antarctica/Casey station changed to UTC+8 on March 11.
 
-* Tue Jan 23 2018 Patsy Franklin <pfrankli@redhat.com> - 2018c-1
-- Rebase to tzdata-2018c
-  - Revert the Irish time changes that relied on negative DST offsets.
+* Fri Feb 09 2018 Fedora Release Engineering <releng@fedoraproject.org> - 2018c-2
+- Rebuilt for https://fedoraproject.org/wiki/Fedora_28_Mass_Rebuild
 
-* Thu Jan 18 2018 Patsy Franklin <pfrankli@redhat.com> - 2018b-1
-- Rebase to tzdata-2018b
+* Thu Feb 01 2018 Patsy Franklin <pfrankli@redhat.com> - 2018c-1
+- Rebase to tzdata-2018c:
   - São Tomé and Príncipe changed from +00 to +01 on January 1, 2018
   - Brazil's DST will start on the first Sunday in November
-  - Irish standard time is in the summer now, not the winter.
   - Support for the new zic -t option.
   - Add back pacificnew file omitted in tzdata-2018a
 
-* Mon Oct 23 2017 Patsy Franklin <pfrankli@redhat.com> - 2017c-1
+* Thu Oct 26 2017 Patsy Franklin <pfrankli@redhat.com> - 2017c-1
 - Rebase to tzdata-2017c.
   - Northern Cyprus will revert to using EQ rules on October 29, 2017.
   - Sudan will switch from +03 to +02 on November 1, 2017.
@@ -396,80 +491,79 @@ rm -rf $RPM_BUILD_ROOT
   - Namibia - starting September 3, 2017 switches from +)1 with DST to
     +02 all year.  This change takes effect April 1, 2018.
   - Turks & Caicos changes from -04 all year to -05 with US DST starting
-    on March 11, 2018.  Effective change date is November 4, 2018. 
+    on March 11, 2018.  Effective change date is November 4, 2018.
   - tzdata now includes two text versions of the time zone data - tzdata.zi
-    and leapseconds. 
+    and leapseconds.
   - Includes two patches to deal with build issues.
 
-* Mon Mar 20 2017 Patsy Franklin <pfrankli@redhat.com> - 2017b-1
-- Rebase to tzdata-2017b.
-  - Haiti resumed DST on March 12, 2017.
+* Thu Jul 27 2017 Fedora Release Engineering <releng@fedoraproject.org> - 2017b-2
+- Rebuilt for https://fedoraproject.org/wiki/Fedora_27_Mass_Rebuild
 
-* Wed Mar 01 2017 Patsy Franklin <pfrankli@redhat.com> - 2017a-1
-- Rebase to tzdata-2017a.
-  - Mongolia no longer observes DST. (BZ #1425214)
-  - Add upstream patch to fix over-runing of POSIX limit on zone abbreviations.
-- Add zone1970.tab file to the install list. (BZ #1414829)
+* Sun Mar 26 2017 Patsy Franklin <pfrankli@redhat.com> - 2017b-1
+- Rebase to tzdata-2017b
+  - Haiti began observing DST on March 12, 2017.
 
-* Wed Nov 23 2016 Patsy Franklin <pfrankli@redhat.com> - 2016j-1
-- Rebase to tzdata-2016ij
-  - Saratov region of Russia is moving from +03 offset to +04 offset
-    on 2016-12-04.
+* Sun Mar 12 2017 Patsy Franklin <pfrankli@redhat.com> - 2017a-1
+- Rebase to tzdata-2017a
+  - Mongolia no longer observes DST
+  - Magallanes region of Chile moves from -04/-03 to -03 year round.
+    This results in a new zone, America/Punta_Arenas.
 
-* Wed Nov 02 2016 Patsy Franklin <pfrankli@redhat.com> - 2016i-1
-- Rebase to tzdata-2016i:
-  - Cyprus is now split into two time zones as of 2016-10-30
-  - Tonga will reintroduce DST on 2016-11-06
+* Wed Feb 01 2017 Stephen Gallagher <sgallagh@redhat.com> - 2016j-3
+- Add missing %%license macro
 
-* Thu Oct 20 2016 Patsy Franklin <pfrankli@redhat.com> - 2016h-1
-- Rebase to tzdata-2016h:
-  - Palestine will end DST on 2016-10-29 not 2016-10-21.
+* Wed Jan 18 2017 Patsy Franklin <pfrankli@redhat.com> - 2016j-2
+- Add zone1970.tab file.
+  Resolves: #1414518
 
-* Wed Sep 28 2016 Patsy Franklin <pfrankli@redhat.com> - 2016g-2
-- Rebase to tzdata-2016g.
-  - Turkey changed from EET/EEST (+02/+03) to permanent +03,
-    on 2016-09-07.
-  - A new leap second will be added on 2016-12-31 23:59:60 UTC.
+* Thu Dec 01 2016 Patsy Franklin <pfrankli@redhat.com> - 2016j-1
+- Rebase to 2016j
+  - The Saratov Region of Russia is changing from +03 to +04 on
+    2016-12-04, resulting in a new timezone Europe/Saratov.
 
-* Tue Sep 27 2016 Patsy Franklin <pfrankli@redhat.com> - 2016g-1.20160927.prerelease
-- Change the Release to 1.20160927_prerelease.dist.
+* Thu Nov 03 2016 Patsy Franklin <pfrankli@redhat.com> - 2016i-1
+- Rebase to 2016i
+  - Pacific/Tongatapu now begins DST on 2016-11-06 at 02:00 and ends
+    on 2017-01-15 at 03:00.
+  - Northern Cyprus is changed to +03 year round. This results in a
+    split in Cyprus time zones starting 2016-10-30 at 04:00 and
+    creates a new zone - Asia/Famagusta.
+  - Antarctica/Casey changed from +08 to +11 on 2016-10-22.
 
-* Mon Sep 26 2016 Patsy Franklin <pfrankli@redhat.com> - 2016g-1.prerelease
-- Rebase to prerelease version of tzdata-2016g.
-  - Turkey changed from EET/EEST (+02/+03) to permanent +03,
-    on 2016-09-07. 
-  - A new leap second will be added on 2016-12-31 23:59:60 UTC.
+* Wed Oct 26 2016 Patsy Franklin <pfrankli@redhat.com> - 2016h-1
+- Rebase to 2016h
+  - DST ends in Asia/Gaza and Asia/Hebron on 2016-10-29 at 01:00,
+    not the predicted date of 2016-10-21 at 00:00.
 
-* Tue Sep 20 2016 Patsy Franklin <pfrankli@redhat.com> - 2016f-2
-- Interim builds to add support for leap second.
+* Tue Oct 04 2016 Patsy Franklin <pfrankli@redhat.com> - 2016g-1
+- Rebase to 2016g
+  - Turkey permanently switches from +02 to +03 as of 2016-09-07,
+  - Per IERS Bulletin C 52, leap second to be added on 2016-09-31 at 23:59:60.
 
-* Tue Jul 05 2016 Patsy Franklin <pfrankli@redhat.com> - 2016f-1
+* Wed Jul 06 2016 Patsy Franklin <pfrankli@redhat.com> - 2016f-1
 - Rebase to 2016f
   - Egypt cancelled DST.
   - Asia/Novosibirsk transitions from +06 to +07 on 2016-07-24 at 02:00.
 
-* Tue Jun 14 2016 Patsy Franklin <pfrankli@redhat.com> - 2016e-1
+* Fri Jun 17 2016 Patsy Franklin <pfrankli@redhat.com> - 2016e-1
 - Rebase to 2016e
-  - Egypt reinstates DST.
+  - Africa/Cairo starts DST on July 7 24:00 and ends on October 27
+    at 24:00.
 
-* Tue May 10 2016 Patsy Franklin <pfrankli@redhat.com> - 2016d-2
-- Fix java conditionals to always build all the java tzdata. OpenJDK 7 is the
-  default/base Java. It is sufficient for building everything. (#1230903)
-
-* Mon Apr 18 2016 Patsy Franklin <pfrankli@redhat.com> - 2016d-1
-- Rebase to 2016d 
+* Thu Apr 21 2016 Patsy Franklin <pfrankli@redhat.com> - 2016d-1
+- Rebase to 2016d
   - America/Caracas switches from -0430 to -04 on 2016-05-01 at 02:30.
-  - Asia/Magadan switches from +10 to +11 on 2016-04-24 at 02:00.
+  - Asia/Magadan switchefrom +10 to +11 on 2016-04-24 at 02:00.
   - New zone Asia/Tomsk, split off from Asia/Novosibirsk.  It covers
     Tomsk Oblast, Russia, which switches from +06 to +07 on 2016-05-29
-    at 02:00.  
+    at 02:00.
 
 * Wed Mar 23 2016 Patsy Franklin <pfrankli@redhat.com> - 2016c-1
 - Rebase to 2016c
   - Azerbaijan no longer observes DST.
-  - Chile reverts from permanent to seasonal DST.
+  - Chile changes from permanent DST to seasonal DST.
 
-* Mon Mar 14 2016 Patsy Franklin <pfrankli@redhat.com> - 2016b-1
+* Tue Mar 15 2016 Patsy Franklin <pfrankli@redhat.com> - 2016b-1
 - Rebase to 2016b
   - New zones Europe/Astrakhan and Europe/Ulyanovsk for Astrakhan and
     Ulyanovsk Oblasts, Russia, both of which will switch from +03 to +04 on
@@ -484,10 +578,10 @@ rm -rf $RPM_BUILD_ROOT
     instead of invented abbreviations like "ASTT".
   - Haiti will not observe DST in 2016.
   - Palestine's spring-forward transition on 2016-03-26 is at 01:00, not 00:00.
-    Guess future transitions will be March's last
-    Saturday at 01:00, not March's last Friday at 24:00.
+    Guess future transitions will be March's last Saturday at 01:00, not March's
+    last Friday at 24:00.
 
-* Thu Jan 28 2016 Patsy Franklin <pfrankli@redhat.com> - 2016a-1
+* Tue Feb 02 2016 Patsy Franklin <pfrankli@redhat.com> - 2016a-1
 - Rebase to 2016a
   - America/Cayman will not observe daylight saving this year after all.
     Revert our guess that it would.
@@ -495,8 +589,8 @@ rm -rf $RPM_BUILD_ROOT
   - Asia/Tehran now has DST predictions for the year 2038 and later,
     to be March 21 00:00 to September 21 00:00.  This is likely better
     than predicting no DST, albeit off by a day every now and then.
-
-* Thu Oct  1 2015 Patsy Franklin <pfrankli@redhat.com> - 2015g-1
+ 
+* Mon Oct 05 2015 Patsy Franklin <pfrankli@redhat.com> - 2015g-1
 - Rebase to 2015g
   - Turkey's 2015 fall-back transition is scheduled for Nov. 8, not Oct. 25.
   - Norfolk moves from +1130 to +1100 on 2015-10-04 at 02:00 local time.
@@ -505,50 +599,43 @@ rm -rf $RPM_BUILD_ROOT
     effectively been on MST (-0700) since it advanced its clocks on 2015-03-08.
     New zone America/Fort_Nelson.
 
-* Mon Aug 10 2015 Patsy Franklin <pfrankli@redhat.com> - 2015f-1
+* Wed Aug 12 2015 Patsy Franklin <pfrankli@redhat.com> - 2015f-1
 - Rebase to 2015f
-  - North Korea switches to +0830 on 2015-08-15. 
-    The abbreviation remains "KST". 
-  - Uruguay no longer observes DST. 
+  - North Korea switches to +0830 on 2015-08-15.
+    The abbreviation remains "KST".
+  - Uruguay no longer observes DST.
 
-* Sun Jun 14 2015 Patsy Franklin <pfrankli@redhat.com> - 2015e-1
-- Rebase to 2015e:
-  - Morocco will suspend DST from 2015-06-14 03:00 through 2015-07-19 02:00,
-    not 06-13 and 07-18 as we had guessed.  (Thanks to Milamber.)
-  - Assume Cayman Islands will observe DST starting next year, using US rules.
-    Although it isn't guaranteed, it is the most likely.
+* Fri Jun 19 2015 Patsy Franklin <pfrankli@redhat.com> - 2015e-1
+- Morocco will suspend DST from 2015-06-14 03:00 through 2015-07-19 02:00,
+  not 06-13 and 07-18 as we had guessed.
+- Assume Cayman Islands will observe DST starting next year, using US rules.
+  Although it isn't guaranteed, it is the most likely.
 
-* Tue Jun  9 2015 Patsy Franklin <pfrankli@redhat.com> - 2015d-3
--  Morocco will suspend DST from 2015-06-14 03:00 through 2015-07-19 02:00,
-   not 06-13 and 07-18 as we had guessed.
+* Fri Jun 19 2015 Fedora Release Engineering <rel-eng@lists.fedoraproject.org> - 2015d-4
+- Rebuilt for https://fedoraproject.org/wiki/Fedora_23_Mass_Rebuild
 
-* Tue May  5 2015 Patsy Franklin <pfrankli@redhat.com> - 2015d-2
-- Add support for generating OpenJDK 8+ timezone data
-- Resolves: rhbz#1212540
+* Fri Jun 12 2015 Patsy Franklin <pfrankli@redhat.com> - 2015d-3
+- Morocco will suspend DST from 2015-06-14 03:00 through 2015-07-19 02:00,
+  not 06-13 and 07-18 as we had guessed.
 
-* Sat Apr 25 2015 Patsy Franklin <pfrankli@redhat.com> - 2015d-1
-- Rebase to 2015d:
-  - The Egyptian Cabinet announced that DST will be cancelled for 2015.
+* Mon Apr 27 2015 Patsy Franklin <pfrankli@redhat.com> - 2015d-1
+- Rebase to 2015d
+  - Egypt will not observe DST in 2015 and will consider canceling it
+    permanently.  For now, assume no DST indefinitely.
   - The abbreviations for Hawaii-Aleutian standard and daylight times
     have been changed from HAST/HADT to HST/HDT, as per US Government
-    Printing Office style. This affects only America/Adak since 1983,
+    Printing Office style.  This affects only America/Adak since 1983,
     as America/Honolulu was already using the new style.
 
-* Tue Apr 21 2015 Patsy Franklin <pfrankli@redhat.com> - 2015c-2
-- The Egyptian Cabinet announced that DST will be cancelled for 2015.
-
-* Tue Apr 14 2015 Patsy Franklin <pfrankli@redhat.com> - 2015c-1
+* Thu Apr 16 2015 Patsy Franklin <pfrankli@redhat.com> - 2015c-1
 - Rebase to 2015c
   - Egypt's spring-forward transition is at 24:00 on April's last Thursday,
     not 00:00 on April's last Friday.  2015's transition will therefore be on
     Thursday, April 30 at 24:00, not Friday, April 24 at 00:00.  Similar fixes
-    apply to 2026, 2037, 2043, etc.
-
-* Mon Apr 13 2015 Andrew Hughes <gnu.andrew@redhat.com> - 2015b-2
+    apply to 2026, 2037, 2043, etc.  (Thanks to Steffen Thorsen.)
 - Rebase javazic tool to match latest upstream OpenJDK version
-- Resolves: rhbz#1211334
 
-* Sat Mar 21 2015 Patsy Franklin <pfrankli@redhat.com> - 2015b-1
+* Wed Mar 25 2015 Patsy Franklin <pfrankli@redhat.com> - 2015b-1
 - Rebase to 2015b
   - Mongolia will start observing DST again this year, from the last
     Saturday in March at 02:00 to the last Saturday in September at 00:00.
@@ -556,96 +643,110 @@ rm -rf $RPM_BUILD_ROOT
     correct the fall 2014 transition from September 26 to October 24.
     Adjust future predictions accordingly.
 
-* Fri Jan 30 2015 Patsy Franklin <pfrankli@redhat.com> - 2015a-1
+* Thu Feb 12 2015 Patsy Franklin <pfrankli@redhat.com> - 2015a-1
 - Rebase to 2015a
   - New leap second 2015-06-30 23:59:60 UTC as per IERS Bulletin C 49.
   - The Mexican state of Quintana Roo, represented by America/Cancun,
     will shift from Central Time with DST to Eastern Time without DST
     on 2015-02-01 at 02:00.
-  - Chile will not change clocks in April or thereafter; its new
-    standard time will be its old daylight saving time.  This affects
-    America/Santiago, Pacific/Easter, and Antarctica/Palmer.
+  - Chile will not change clocks in April or thereafter; its new standard time
+    will be its old daylight saving time.  This affects America/Santiago,
+    Pacific/Easter, and Antarctica/Palmer.
 
-* Tue Nov 11 2014 Patsy Franklin <pfrankli@redhat.com> - 2014j-1
+* Wed Nov 19 2014 Patsy Franklin <pfrankli@redhat.com> - 2014j-1
 - Rebase to 2014j
   - Turks & Caicos' switch from US eastern time to UTC-4 year-round
     did not occur on 2014-11-02 at 02:00.  It's currently scheduled
-    for 2015-11-01 at 02:00. 
+    for 2015-11-01 at 02:00.
 
-* Wed Oct 22 2014 Patsy Franklin <pfrankli@redhat.com> - 2014i-1
+* Mon Oct 27 2014 Patsy Franklin <pfrankli@redhat.com> - 2014i-1
 - Rebase to 2014i
   - Pacific/Fiji will observe DST from 2014-11-02 02:00 to 2015-01-18 03:00.
   - A new Zone Pacific/Bougainville, for the part of Papua New Guinea
-    that plans to switch from UTC+10 to UTC+11 on 2014-12-28 at 02:00.
+    that plans to switch from UTC+10 to UTC+11 on 2014-12-28 at 02:00
 
-* Fri Sep 26 2014 Petr Machata <pmachata@redhat.com> - 2014h-1
+* Mon Oct 06 2014 Patsy Franklin <pfrankli@redhat.com> - 2014h-1
 - Rebase to 2014h
-  - Changes to historical transitions in America/Jamaica and
-    Asia/Novokuznetsk.
-  - Africa/{Blantyre, Bujumbura, Gaborone, Harare, Kigali, Lubumbashi,
-    Lusaka} now alias Africa/Maputo, because they don't differ in
-    post-1970 stamps.
-  - Africa/Maseru and Africa/Mbabane now alias Africa/Johannesburg for
-    the same reason.
+  - Changes in past time stamps, code, and documentation.
 
-* Tue Sep  2 2014 Patsy Franklin <pfrankli@redhat.com> - 2014g-1
+* Wed Sep 10 2014 Patsy Franklin <pfrankli@redhat.com> - 2014g-1
 - Rebase to 2014g
-  - Turks & Caicos is switching from US eastern time to UTC-4
-    year-round, modeled as a switch from EST/EDT to AST
-    on 2014-11-02 at 02:00.
+  - Turks & Caicos is switching from US eastern time to UTC-4 year-round,
+    modeled as a switch from EST/EDT to AST on 2014-11-02 at 02:00.
 
-* Sun Aug 10 2014 Patsy Franklin <pfrankli@redhat.com> - 2014f-1
+* Thu Aug 14 2014 Patsy Franklin <pfrankli@redhat.com> - 2014f-1
 - Rebase to 2014f
-  - Several Russian time zones changes effective on 2014-10-26 
-    at 02:00 local time.  See NEWS file for additional details.
+  - Russian time zone changes effective 2014-10-26
+  - Several other time zone abbreviation changes as described in
+    the NEWS file.
 
-* Sat Jun 14 2014 Patsy Franklin <pfrankli@redhat.com> - 2014e-1
+* Wed Jun 18 2014 Patsy Franklin <pfrankli@redhat.com> - 2014e-4
+- Update changelog version to match release version.
+
+* Tue Jun 17 2014 Patsy Franklin <pfrankli@redhat.com> - 2014e-3
 - Rebase to 2014e
-  - Morrocco suspends DTS for Ramadan 
+  - Morrocco suspends DTS for Ramadan
        June 28 at 03:00 and August 2 at 02:00
   - Egypt suspends DTS for Ramadan
        June 26 and July 31 at 24:00
+- Additional edit to support OpenJDK8. (#1091029)
 
-* Wed May 28 2014 Patsy Franklin <pfrankli@redhat.com> - 2014d-1
-- Rebase to 2014d
-  - zic no longer generates files containing time stamps before
-    the Big Bang.  This works around GNOME bug 730332
+* Sun Jun 08 2014 Fedora Release Engineering <rel-eng@lists.fedoraproject.org> - 2014c-3
+- Rebuilt for https://fedoraproject.org/wiki/Fedora_21_Mass_Rebuild
 
-* Wed May 21 2014 Patsy Franklin <pfrankli@redhat.com> - 2014c-1
+* Wed May 28 2014 Patsy Franklin <pfrankli@redhat.com> 2014c-2
+- Add support for new tzdata file format used by OpenJDK8.
+
+* Wed May 14 2014 Patsy Franklin <pfrankli@redhat.com> 2014c-1
 - Rebase to 2014c
-  - Egypt observes DST starting 2014-05-15 at 24:00.
+  -Egypt will re-apply DST on May 15 at 24:00, except that DST
+   will not be observed during Ramadan.
 
-* Tue Mar 25 2014 Patsy Franklin <pfrankli@redhat.com> - 2014b-1
+* Wed Mar 26 2014 Patsy Franklin <pfrankli@redhat.com> 2014b-1
 - Rebase to 2014b
-  - Crimea switches to Moscow time on 2014-03-30 at 02:00 local time.
-  - New entry for Troll station, Antarctica.
+  - Crimea changes to Moscow time on March 30, 2014.
 
-* Mon Mar 10 2014 Patsy Franklin <pfrankli@redhat.com> - 2014a-1
-- Turkey begins DST on 2014-03-31, not 03-30.
+* Wed Mar 12 2014 Patsy Franklin <pfrankli@redhat.com> 2014a-1
+- Rebase to 2014a
+  - Turkey begins DST on 2014-03-31, not 03-30.
 
-* Sun Jan 19 2014 Patsy Franklin <pfrankli@redhat.com> - 2013i-3
-- Fiji ends DST on 2014-01-19 at 02:00, not the previously-scheduled 03:00.
+* Tue Jan 21 2014 Patsy Franklin <pfrankli@redhat.com> 2013i-2
+- Fiji ends DST on 2014-01-19 at 02:00, not the previously scheduled 03:00.
 
-* Fri Dec 27 2013 Daniel Mach <dmach@redhat.com> - 2013i-2
-- Mass rebuild 2013-12-27
-
-* Tue Dec 17 2013 Patsy Franklin <pfrankli@redhat.com> 2013i-1
+* Wed Dec 18 2013 Patsy Franklin <pfrankli@redhat.com> 2013i-1
 - Rebase with early release of 2013i from Paul Eggert github.
   - Jordan switches back to standard time at 00:00 on December 20,2013.
   - The 2006-2011 transition schedule is planned to resume in 2014.
   - The compile-time flag NOSOLAR has been removed.
   - The files solar87, solar88, and solar89 are no longer distributed.
   - tz-link.htm now mentions Noda Time.
- 
-* Tue Nov  5 2013 Patsy Franklin <pfrankli@redhat.com> 2013h-1
-- Rebase to 2013h
-  - Libya switched to using UTC+2 without DST
+
+* Wed Oct 30 2013 Patsy Franklin <pfrankli@redhat.com> 2013h-1
+- Rebase to 2013h 
+  - Lybia switched to using UTC+2 without DST
   - Western Sahara (Africa/ElAaiun) uses Morocco's DST rules
   - Acres and Amazon swithc to UTC-4 and UTC-5 on 2013-11-10
   - Add entries for DST transition in Morocco in the year 2038
+ 
+* Thu Oct  3 2013 Patsy Franklin <pfrankli@redhat.com> 2013g-1
+- Morocco moved end of DST from September to October.  Rebase to
+  pick up the Morocco DST change.
 
-* Tue Oct  8 2013 Patsy Franklin <pfrankli@redhat.com> 2013g-1
-- Morocco moved end of DST from September to October (#1014782).
+* Fri Jul 26 2013 Petr Machata <pmachata@redhat.com> - 2013d-1
+- Rebase to 2013d
+  - No fundamental changes
+  - Drop four patches introduced in 2013c-2
+
+* Thu Jul  4 2013 Petr Machata <pmachata@redhat.com> - 2013c-2
+- Update descriptions in iso3166.tab; make Jerusalem coordinates in
+  zone.tab more precise
+  (0001-Adjust-commentary-to-try-to-defuse-recent-issues-som.patch)
+- Update local mean time for Jerusalem to match more-precise longitude
+  (0002-asia-Asia-Jerusalem-Fix-LMT-to-match-more-precise-lo.patch)
+- Move Morocco's midsummer 2013 transitions
+  (0003-Move-Morocco-s-midsummer-2013-transitions.patch)
+- Israel now falls back on the last Sunday of October
+  (0004-Israel-now-falls-back-on-the-last-Sunday-of-October.patch)
 
 * Fri May 17 2013 Petr Machata <pmachata@redhat.com> - 2013c-1
 - Upstream 2013c
