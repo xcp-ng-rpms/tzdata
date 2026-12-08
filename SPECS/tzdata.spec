@@ -109,6 +109,7 @@ echo ============TESTING===============
 # and skip mainguard.ck, which can pass only on main-format files.
 # XCP-ng: now.ck checks zonenow.tab from "now". Use the upstream release time
 # (NEWS mtime), so that the test does not depend on the build date.
+# XCP-ng: the build has no Internet access. CURL=: skips check_web.
 /usr/bin/env \
   LANG=C \
   make -k \
@@ -116,6 +117,7 @@ echo ============TESTING===============
     CC='cc -std=gnu99' \
     %{?rhel:DATAFORM=rearguard --assume-old mainguard.ck} \
     CHECK_NOW_TIMESTAMP=$(stat -c %Y NEWS) \
+    CURL=':' \
     check
 
 # Create a custom JAVA_HOME, where we can replace tzdb.dat with the
@@ -146,12 +148,13 @@ echo ============END TESTING===========
 %{_datadir}/javazi-1.8
 
 %changelog
-* Fri Dec 04 2026 Laudin Molina Troconis <laudin.molina@vates.tech> - 2026f-1.1 - WIP
+* Fri Dec 04 2026 Laudin Molina Troconis <laudin.molina@vates.tech> - 2026f-1.1
 - Build the tzcode self-tests in %check with -std=gnu99 (gcc 4.8 defaults to
   gnu90, which tzcode 2026f no longer supports)
 - Run the tzcode self-tests in %check on the rearguard data
 - Run now.ck at the upstream release time
 - Stop the build if a self-test fails
+- Disable the HTML validation self-test, which needs Internet access
 
 * Wed Oct 28 2026 Patsy Griffin <patsy@redhat.com> - 2026f-1
 - Update to tzdata-2026f (RHEL-293346)
