@@ -107,13 +107,16 @@ echo ============TESTING===============
 # XCP-ng: gcc 4.8 defaults to gnu90; tzcode >= 2026 needs C99 (restrict).
 # XCP-ng: the data files are rearguard (see %prep). Check them as rearguard,
 # and skip mainguard.ck, which can pass only on main-format files.
+# XCP-ng: now.ck checks zonenow.tab from "now". Use the upstream release time
+# (NEWS mtime), so that the test does not depend on the build date.
 /usr/bin/env \
   LANG=C \
   make -k \
     VALIDATE=':' \
     CC='cc -std=gnu99' \
     %{?rhel:DATAFORM=rearguard --assume-old mainguard.ck} \
-    check && true
+    CHECK_NOW_TIMESTAMP=$(stat -c %Y NEWS) \
+    check
 
 # Create a custom JAVA_HOME, where we can replace tzdb.dat with the
 # one just built, for testing.
@@ -147,6 +150,8 @@ echo ============END TESTING===========
 - Build the tzcode self-tests in %check with -std=gnu99 (gcc 4.8 defaults to
   gnu90, which tzcode 2026f no longer supports)
 - Run the tzcode self-tests in %check on the rearguard data
+- Run now.ck at the upstream release time
+- Stop the build if a self-test fails
 
 * Wed Oct 28 2026 Patsy Griffin <patsy@redhat.com> - 2026f-1
 - Update to tzdata-2026f (RHEL-293346)
